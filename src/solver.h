@@ -1,20 +1,38 @@
 #ifndef SOLVER_H
 #define SOLVER_H
 
+#include <chrono>
+
 #include "grid.h"
 
-enum Phase {
-    allocation, coefficients, restart, apply, step, direction, rollback,
-    reduction, pack_halo, unpack_halo, upload, download, halo_mpi, allreduce,
-    halo_wait, phase_count
+struct Problem {
+    Grid g;
+    double eps2;
+    Field Q;
+    Field B;
+    Field Dinv;
 };
 
-struct Timings {
-    double seconds[phase_count] = {};
+enum CpuPhase {
+    allocation, coefficients, dot_product, functional, apply_operator, residual_update,
+    preconditioner, vector_update, direction_update, halo_total, halo_mpi, allreduce,
+    cpu_phase_count
 };
+
+struct CpuTimings {
+    double seconds[cpu_phase_count] = {};
+};
+
+inline double wall_seconds()
+{
+    using Clock = std::chrono::steady_clock;
+    return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+}
+
+void setup_problem(Problem &pb, CpuTimings *timings = nullptr);
 
 struct CGResult {
-    long long iters;
+    int iters;
     int restarts;
     double diff;
     double J;
@@ -22,8 +40,7 @@ struct CGResult {
     bool iteration_limit_reached;
 };
 
-void select_cuda_device(MPI_Comm comm);
-CGResult solve_cg(const Grid &g, double delta, int iteration_limit, Field *solution, Timings &timings,
-                  bool overlap);
+CGResult solve_cg(const Problem &pb, double delta, Field &w, int iteration_limit = 0,
+                  CpuTimings *timings = nullptr);
 
 #endif
