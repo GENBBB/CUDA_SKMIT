@@ -1,14 +1,14 @@
-# Задача Дирихле, вариант 12 — последовательная версия
+# Задача Дирихле, вариант 12 — MPI + OpenMP
 
 Метод фиктивных областей. Систему на прямоугольной сетке решаем методом сопряжённых градиентов с предобусловливанием.
 
 ## Сборка и запуск
 
-Для сборки нужен компилятор C++11. Программа работает в одном потоке без MPI и OpenMP.
+Нужны MPI и компилятор C++11 с поддержкой OpenMP. В примере два MPI-процесса используют по два потока. Выделите каждому процессу минимум два ядра.
 
 ```sh
 make
-bin/poisson_seq 400 600 1e-6 solution.bin
+OMP_NUM_THREADS=2 mpirun -np 2 bin/poisson_hybrid 400 600 1e-6 solution.bin
 ```
 
 ## Проверка и построение рисунка
@@ -17,7 +17,7 @@ bin/poisson_seq 400 600 1e-6 solution.bin
 Для прямого решения используйте небольшую сетку.
 
 ```sh
-bin/poisson_seq 40 40 1e-6 small.bin
+OMP_NUM_THREADS=2 mpirun -np 2 bin/poisson_hybrid 40 40 1e-6 small.bin
 python3 scripts/check.py small.bin
 python3 scripts/plot_solution.py small.bin solution.png
 ```
@@ -34,10 +34,25 @@ python3 scripts/plot_solution.py small.bin solution.png
 ## Аргументы
 
 ```text
-bin/poisson_seq [--max-iters K] M N [delta] [solution.bin]
+bin/poisson_hybrid [--no-overlap] [--max-iters K] M N [delta] [solution.bin]
 ```
 
 - `M` и `N` задают число интервалов сетки по каждой координате.
 - `delta` задаёт точность, по умолчанию `1e-6`.
 - Чтобы записать решение в двоичный файл, укажите точность и путь к файлу.
 - `--max-iters K` ограничивает число итераций для замеров. Поле `limit_reached=1` означает остановку по лимиту.
+- `--no-overlap` переносит ожидание обмена перед вычислением внутренних узлов. По умолчанию процесс сначала обрабатывает независимые узлы.
+
+## Проверка совмещения обменов с вычислениями
+
+```sh
+export OMP_NUM_THREADS=2
+mpirun -np 2 bin/poisson_hybrid --max-iters 250 400 600
+mpirun -np 2 bin/poisson_hybrid --no-overlap --max-iters 250 400 600
+```
+
+При `--max-iters` поле `overlap` равно 1 в обычном режиме и 0 в контрольном.
+`halo_wait` показывает максимум по процессам суммы времён вызовов `MPI_Waitall` в секундах.
+Оно уже входит в `halo_mpi` и `halo_total`. Максимумы разных полей могут относиться к разным процессам.
+Чередуйте порядок запусков при одинаковой привязке. Сверьте число шагов, `diff` и `J`.
+Сравните `halo_wait` и `solve` с учётом разброса повторов.

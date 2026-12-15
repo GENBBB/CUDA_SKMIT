@@ -7,6 +7,7 @@
 
 struct Problem {
     Grid g;
+    bool overlap = true;
     double eps2;
     Field Q;
     Field B;
@@ -16,7 +17,7 @@ struct Problem {
 enum CpuPhase {
     allocation, coefficients, dot_product, functional, apply_operator, residual_update,
     preconditioner, vector_update, direction_update, halo_total, halo_mpi, allreduce,
-    cpu_phase_count
+    halo_wait, cpu_phase_count
 };
 
 struct CpuTimings {

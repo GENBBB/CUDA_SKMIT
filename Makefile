@@ -1,19 +1,20 @@
-CXX ?= g++
+MPICXX ?= mpicxx
+export OMPI_CXX ?= $(CXX)
 CXXFLAGS ?= -O3 -std=c++11 -Wall -Wextra
 
-BIN = bin/poisson_seq
+BIN = bin/poisson_hybrid
 SRC = src/main.cpp src/solver.cpp src/geometry.cpp src/decomp.cpp
 HDR = $(wildcard src/*.h)
 
-all: seq
+all: hybrid
 
-seq: $(BIN)
+hybrid: $(BIN)
 
 $(BIN): $(SRC) $(HDR) Makefile
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -Wno-unknown-pragmas -o $@ $(SRC) -lm
+	$(MPICXX) $(CXXFLAGS) -fopenmp -DUSE_MPI -o $@ $(SRC) -lm
 
 clean:
-	rm -f bin/poisson_seq
+	rm -f bin/poisson_hybrid
 
-.PHONY: all seq clean
+.PHONY: all hybrid clean

@@ -152,17 +152,25 @@ int main(int argc, char **argv)
 #endif
     int iteration_limit = 0;
     int first = 1;
-    bool valid_limit = true;
-    if (argc > 1 && std::strcmp(argv[1], "--max-iters") == 0) {
-        valid_limit = argc > 2 && read_iteration_limit(argv[2], iteration_limit);
-        first += 2;
+    bool overlap = true;
+    while (first < argc && std::strncmp(argv[first], "--", 2) == 0) {
+        if (overlap && std::strcmp(argv[first], "--no-overlap") == 0) {
+            overlap = false;
+            ++first;
+        } else if (!iteration_limit && std::strcmp(argv[first], "--max-iters") == 0 &&
+                   first + 1 < argc && read_iteration_limit(argv[first + 1], iteration_limit)) {
+            first += 2;
+        } else {
+            break;
+        }
     }
-    if (!valid_limit || argc - first < 2) {
-        if (rank == 0) std::fprintf(stderr, "usage: %s [--max-iters K] M N [delta] [solution.bin]\n", argv[0]);
+    if (argc - first < 2 || argc - first > 4 || std::strncmp(argv[first], "--", 2) == 0) {
+        if (rank == 0) std::fprintf(stderr, "usage: %s [--no-overlap] [--max-iters K] M N [delta] [solution.bin]\n", argv[0]);
         finish();
         return 1;
     }
     Problem pb;
+    pb.overlap = overlap;
     Grid &g = pb.g;
     bool valid_grid = true;
     if (iteration_limit) {
@@ -268,9 +276,10 @@ int main(int argc, char **argv)
         std::printf(" max_iters=%d limit_reached=%d init=%.6f solve=%.6f output=%.6f finish=%.6f total=%.6f",
                     iteration_limit, int(res.iteration_limit_reached), elapsed[0], elapsed[1], elapsed[2],
                     end - output_end, end - start);
+        std::printf(" overlap=%d", int(overlap));
         const char *names[cpu_phase_count] = {
             "allocation", "coefficients", "dot", "functional", "apply", "residual",
-            "preconditioner", "axpy", "direction", "halo_total", "halo_mpi", "allreduce"
+            "preconditioner", "axpy", "direction", "halo_total", "halo_mpi", "allreduce", "halo_wait"
         };
         for (int i = 0; i < cpu_phase_count; ++i)
             std::printf(" %s=%.6f", names[i], timings.seconds[i]);
