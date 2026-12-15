@@ -3,24 +3,27 @@
 
 #include "grid.h"
 
-struct Problem {
-    Grid g;
-    double eps2;
-    Field Q;
-    Field B;
-    Field Dinv;
+enum Phase {
+    allocation, coefficients, restart, apply, step, direction, rollback,
+    reduction, pack_halo, unpack_halo, upload, download, halo_mpi, allreduce,
+    halo_wait, phase_count
 };
 
-void setup_problem(Problem &pb);
+struct Timings {
+    double seconds[phase_count] = {};
+};
 
 struct CGResult {
-    int iters;
+    long long iters;
     int restarts;
     double diff;
     double J;
     bool converged;
+    bool iteration_limit_reached;
 };
 
-CGResult solve_cg(const Problem &pb, double delta, Field &w);
+void select_cuda_device(MPI_Comm comm);
+CGResult solve_cg(const Grid &g, double delta, int iteration_limit, Field *solution, Timings &timings,
+                  bool overlap);
 
 #endif
