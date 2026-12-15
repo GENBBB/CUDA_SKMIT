@@ -1,10 +1,12 @@
 #include <cerrno>
-#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include "decomp.h"
 #include "geometry.h"
@@ -12,44 +14,38 @@
 
 namespace {
 
-double now()
-{
-    using Clock = std::chrono::steady_clock;
-    return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
-}
+const double A1 = 0.9, B1 = 3.1, A2 = -1.65, B2 = 1.65;
 
-bool read_size(const char *arg, int &size, int minimum = 2)
+#if defined(USE_MPI) && defined(_OPENMP)
+const char *BUILD = "hybrid";
+#elif defined(USE_MPI)
+const char *BUILD = "mpi";
+#elif defined(_OPENMP)
+const char *BUILD = "omp";
+#else
+const char *BUILD = "seq";
+#endif
+
+bool read_iteration_limit(const char *arg, int &limit)
 {
     char *end;
     errno = 0;
     const long value = std::strtol(arg, &end, 10);
-    if (errno || end == arg || *end != '\0' || value < minimum || value > INT_MAX - 2) return false;
-    size = int(value);
+    if (errno || end == arg || *end != '\0' || value < 1 || value > INT_MAX) return false;
+    limit = int(value);
     return true;
 }
 
-bool read_delta(const char *arg, double &delta)
+void print_result(const Grid &g, int size, int px, int py, int threads, double delta,
+                  const CGResult &res, double solve)
 {
-    char *end;
-    errno = 0;
-    delta = std::strtod(arg, &end);
-    return !errno && end != arg && *end == '\0' && std::isfinite(delta) && delta > 0.0;
+    std::printf("build=%s M=%d N=%d procs=%d split=%dx%d threads=%d delta=%g iters=%d restarts=%d "
+                "converged=%d diff=%.3e J=%.10e time=%.4f",
+                BUILD, g.M, g.N, size, px, py, threads, delta, res.iters, res.restarts,
+                int(res.converged), res.diff, res.J, solve);
 }
 
-void set_boundary(const Grid &g, int i_begin, int i_end, int j_begin, int j_end, Field &w)
-{
-    for (int i = i_begin; i < i_end; ++i) {
-        const double x = g.A1 + (g.i0 + i - 1) * g.h1;
-        if (j_begin == 0) w[g.idx(i, 0)] = geometry::phi(x, g.A2);
-        if (j_end == g.ny + 2) w[g.idx(i, g.ny + 1)] = geometry::phi(x, g.B2);
-    }
-    for (int j = 1; j <= g.ny; ++j) {
-        const double y = g.A2 + (g.j0 + j - 1) * g.h2;
-        if (i_begin == 0) w[g.idx(0, j)] = geometry::phi(g.A1, y);
-        if (i_end == g.nx + 2) w[g.idx(g.nx + 1, j)] = geometry::phi(g.B1, y);
-    }
-}
-
+#ifdef USE_MPI
 bool all_ok(MPI_Comm comm, bool local_ok)
 {
     const int local = local_ok;
@@ -57,33 +53,42 @@ bool all_ok(MPI_Comm comm, bool local_ok)
     MPI_Allreduce(&local, &total, 1, MPI_INT, MPI_MIN, comm);
     return total != 0;
 }
+#endif
 
 bool write_solution(const char *path, const Grid &g, int rank, Field &w)
 {
-    const int i_begin = g.nb_xm == MPI_PROC_NULL ? 0 : 1;
-    const int j_begin = g.nb_ym == MPI_PROC_NULL ? 0 : 1;
-    const int i_end = g.nx + 1 + (g.nb_xp == MPI_PROC_NULL);
-    const int j_end = g.ny + 1 + (g.nb_yp == MPI_PROC_NULL);
-    set_boundary(g, i_begin, i_end, j_begin, j_end, w);
-
-    MPI_File file;
-    const int mode = MPI_MODE_CREATE | MPI_MODE_WRONLY;
-    if (MPI_File_open(g.comm, path, mode, MPI_INFO_NULL, &file) != MPI_SUCCESS) return false;
+    const int i_begin = g.i0 == 1 ? 0 : 1;
+    const int j_begin = g.j0 == 1 ? 0 : 1;
+    const int i_end = g.nx + 1 + (g.i0 + g.nx == g.M);
+    const int j_end = g.ny + 1 + (g.j0 + g.ny == g.N);
+    for (int li = i_begin; li < i_end; ++li) {
+        if (j_begin == 0) w[g.idx(li, 0)] = phi(g.x(li), g.y(0));
+        if (j_end == g.ny + 2) w[g.idx(li, g.ny + 1)] = phi(g.x(li), g.y(g.ny + 1));
+    }
+    for (int lj = 1; lj <= g.ny; ++lj) {
+        if (i_begin == 0) w[g.idx(0, lj)] = phi(g.x(0), g.y(lj));
+        if (i_end == g.nx + 2) w[g.idx(g.nx + 1, lj)] = phi(g.x(g.nx + 1), g.y(lj));
+    }
 
     const int mn[2] = {g.M, g.N};
     const double box[4] = {g.A1, g.B1, g.A2, g.B2};
     constexpr int header_size = sizeof(mn) + sizeof(box);
+    unsigned char header[header_size];
+    std::memcpy(header, mn, sizeof(mn));
+    std::memcpy(header + sizeof(mn), box, sizeof(box));
+#ifdef USE_MPI
+    MPI_File file;
+    if (MPI_File_open(g.comm, path, MPI_MODE_CREATE | MPI_MODE_WRONLY, MPI_INFO_NULL, &file) != MPI_SUCCESS)
+        return false;
+
     const int shape[2] = {g.M + 1, g.N + 1};
     const int block[2] = {i_end - i_begin, j_end - j_begin};
-    const int start[2] = {g.i0 + i_begin - 1, g.j0 + j_begin - 1};
-    const MPI_Offset file_size = header_size + MPI_Offset(shape[0]) * shape[1] * sizeof(double);
+    const int start[2] = {g.gi(i_begin), g.gj(j_begin)};
+    const MPI_Offset file_size = header_size + MPI_Offset(shape[0]) * shape[1] * MPI_Offset(sizeof(double));
     bool ok = all_ok(g.comm, MPI_File_set_size(file, file_size) == MPI_SUCCESS);
     if (ok) {
         bool header_ok = true;
         if (rank == 0) {
-            unsigned char header[header_size];
-            std::memcpy(header, mn, sizeof(mn));
-            std::memcpy(header + sizeof(mn), box, sizeof(box));
             MPI_Status status;
             int written = 0;
             header_ok = MPI_File_write_at(file, 0, header, header_size, MPI_BYTE, &status) == MPI_SUCCESS &&
@@ -102,8 +107,7 @@ bool write_solution(const char *path, const Grid &g, int rank, Field &w)
         if (ok) {
             MPI_Status status;
             MPI_Count written = 0;
-            ok = MPI_File_write_all(file, w.data() + g.idx(i_begin, j_begin), 1, local_block,
-                                    &status) == MPI_SUCCESS &&
+            ok = MPI_File_write_all(file, &w[g.idx(i_begin, j_begin)], 1, local_block, &status) == MPI_SUCCESS &&
                  MPI_Get_elements_x(&status, MPI_DOUBLE, &written) == MPI_SUCCESS &&
                  written == MPI_Count(block[0]) * block[1];
         }
@@ -112,112 +116,164 @@ bool write_solution(const char *path, const Grid &g, int rank, Field &w)
     }
     const bool closed = MPI_File_close(&file) == MPI_SUCCESS;
     return all_ok(g.comm, ok && closed);
+#else
+    (void)rank;
+    FILE *f = std::fopen(path, "wb");
+    if (!f) return false;
+    bool ok = std::fwrite(header, 1, sizeof(header), f) == sizeof(header);
+    const std::size_t columns = j_end - j_begin;
+    for (int li = i_begin; ok && li < i_end; ++li)
+        ok = std::fwrite(&w[g.idx(li, j_begin)], sizeof(double), columns, f) == columns;
+    const bool closed = std::fclose(f) == 0;
+    return ok && closed;
+#endif
 }
 
-void print_timings(const Timings &timings)
+void finish()
 {
-    const char *names[phase_count] = {
-        "allocation", "coefficients", "restart", "apply", "step", "direction",
-        "rollback", "reduction", "pack_halo", "unpack_halo", "h2d", "d2h", "halo_mpi", "allreduce",
-        "halo_wait"
-    };
-    for (int i = 0; i < phase_count; ++i)
-        std::printf(" %s=%.6f", names[i], timings.seconds[i]);
+#ifdef USE_MPI
+    MPI_Finalize();
+#endif
 }
 
 }
 
 int main(int argc, char **argv)
 {
-    const double start = now();
-    MPI_Init(&argc, &argv);
-    int rank, size;
+    const double start = wall_seconds();
+    int rank = 0, size = 1;
+#ifdef USE_MPI
+    int provided;
+    MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided);
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
-
-    Grid g = {};
-    double delta = 1e-6;
+    if (provided < MPI_THREAD_FUNNELED && rank == 0)
+        std::fprintf(stderr, "warning: MPI thread support %d < MPI_THREAD_FUNNELED\n", provided);
+#endif
     int iteration_limit = 0;
     int first = 1;
-    bool overlap = true;
-    while (first < argc && std::strncmp(argv[first], "--", 2) == 0) {
-        if (overlap && std::strcmp(argv[first], "--no-overlap") == 0) {
-            overlap = false;
-            ++first;
-        } else if (!iteration_limit && std::strcmp(argv[first], "--max-iters") == 0 &&
-                   first + 1 < argc && read_size(argv[first + 1], iteration_limit, 1)) {
-            first += 2;
-        } else {
-            break;
-        }
+    bool valid_limit = true;
+    if (argc > 1 && std::strcmp(argv[1], "--max-iters") == 0) {
+        valid_limit = argc > 2 && read_iteration_limit(argv[2], iteration_limit);
+        first += 2;
     }
-    const int positional = argc - first;
-    if (positional < 2 || positional > 4 ||
-        !read_size(argv[first], g.M) || !read_size(argv[first + 1], g.N) ||
-        1LL * (g.M - 1) * (g.N - 1) > INT_MAX || (positional > 2 && !read_delta(argv[first + 2], delta))) {
-        if (rank == 0)
-            std::fprintf(stderr, "usage: %s [--no-overlap] [--max-iters K] M N [delta] [solution.bin]\n"
-                                 "M,N >= 2, (M-1)*(N-1) <= INT_MAX, delta > 0\n", argv[0]);
-        MPI_Finalize();
+    if (!valid_limit || argc - first < 2) {
+        if (rank == 0) std::fprintf(stderr, "usage: %s [--max-iters K] M N [delta] [solution.bin]\n", argv[0]);
+        finish();
         return 1;
     }
-    const char *out = positional == 4 ? argv[first + 3] : nullptr;
-    g.A1 = 0.9; g.B1 = 3.1; g.A2 = -1.65; g.B2 = 1.65;
-    g.h1 = (g.B1 - g.A1) / g.M;
-    g.h2 = (g.B2 - g.A2) / g.N;
+    Problem pb;
+    Grid &g = pb.g;
+    bool valid_grid = true;
+    if (iteration_limit) {
+        valid_grid = read_iteration_limit(argv[first], g.M) && read_iteration_limit(argv[first + 1], g.N);
+    } else {
+        g.M = std::atoi(argv[first]);
+        g.N = std::atoi(argv[first + 1]);
+    }
+    const double delta = argc > first + 2 ? std::atof(argv[first + 2]) : 1e-6;
+    const char *out = argc > first + 3 ? argv[first + 3] : nullptr;
+    if (iteration_limit && (!valid_grid || g.M < 2 || g.N < 2 || (1LL + g.M) * (1LL + g.N) > INT_MAX ||
+                            !std::isfinite(delta) || delta <= 0.0)) {
+        if (rank == 0) std::fprintf(stderr, "invalid grid or delta for a fixed-iteration run\n");
+        finish();
+        return 1;
+    }
+
+    g.A1 = A1; g.B1 = B1; g.A2 = A2; g.B2 = B2;
+    g.h1 = (B1 - A1) / g.M;
+    g.h2 = (B2 - A2) / g.N;
 
     int Px, Py;
     if (!choose_split(size, g.M - 1, g.N - 1, Px, Py)) {
-        if (rank == 0)
-            std::fprintf(stderr, "no valid %d-domain split for %dx%d\n", size, g.M, g.N);
-        MPI_Finalize();
+        if (rank == 0) std::fprintf(stderr, "no valid %d-domain split for %dx%d\n", size, g.M, g.N);
+        finish();
         return 1;
     }
-
+    int cx = 0, cy = 0;
+#ifdef USE_MPI
     int dims[2] = {Px, Py}, periods[2] = {0, 0}, coords[2];
     MPI_Cart_create(MPI_COMM_WORLD, 2, dims, periods, 0, &g.comm);
     MPI_Cart_coords(g.comm, rank, 2, coords);
+    cx = coords[0];
+    cy = coords[1];
     MPI_Cart_shift(g.comm, 0, 1, &g.nb_xm, &g.nb_xp);
     MPI_Cart_shift(g.comm, 1, 1, &g.nb_ym, &g.nb_yp);
-    block_range(g.M - 1, Px, coords[0], g.i0, g.nx);
-    block_range(g.N - 1, Py, coords[1], g.j0, g.ny);
-    ++g.i0;
-    ++g.j0;
+#endif
+    block_range(g.M - 1, Px, cx, g.i0, g.nx);
+    block_range(g.N - 1, Py, cy, g.j0, g.ny);
+    g.i0 += 1;
+    g.j0 += 1;
 
-    select_cuda_device(g.comm);
+#ifdef USE_MPI
     MPI_Barrier(g.comm);
-    const double solve_start = now();
-    Timings timings;
-    Field w;
-    const CGResult res = solve_cg(g, delta, iteration_limit, out ? &w : nullptr, timings, overlap);
-    const double solve_end = now();
+#endif
+    const double solve_start = wall_seconds();
+    CpuTimings timings;
+    CpuTimings *profile = iteration_limit ? &timings : nullptr;
+    setup_problem(pb, profile);
+    const double alloc_start = profile ? wall_seconds() : 0.0;
+    Field w(g.size(), 0.0);
+    if (profile) timings.seconds[allocation] += wall_seconds() - alloc_start;
+    const CGResult res = solve_cg(pb, delta, w, iteration_limit, profile);
+    const double solve_end = wall_seconds();
+    double t = solve_end - solve_start;
+#ifdef USE_MPI
+    if (!profile) {
+        double tmax = 0.0;
+        MPI_Reduce(&t, &tmax, 1, MPI_DOUBLE, MPI_MAX, 0, g.comm);
+        if (rank == 0) t = tmax;
+    }
+#endif
 
-    int rc = (res.converged || res.iteration_limit_reached) ? 0 : 2;
+    int threads = 1;
+#ifdef _OPENMP
+    threads = omp_get_max_threads();
+#endif
+    if (!profile && rank == 0) {
+        print_result(g, size, Px, Py, threads, delta, res, t);
+        std::puts("");
+    }
+    int rc = profile && !res.converged && !res.iteration_limit_reached ? 2 : 0;
     if (out && !write_solution(out, g, rank, w)) {
         if (rank == 0) std::fprintf(stderr, "cannot write %s\n", out);
         rc = 1;
     }
-    const double output_end = now();
+    if (!profile) {
+        finish();
+        return rc;
+    }
 
-    Timings max_timings;
-    double elapsed[] = {solve_start - start, solve_end - solve_start, output_end - solve_end};
+    const double output_end = wall_seconds();
+    double elapsed[] = {solve_start - start, t, output_end - solve_end};
+#ifdef USE_MPI
+    CpuTimings max_timings;
     double max_elapsed[3];
-    MPI_Reduce(timings.seconds, max_timings.seconds, phase_count, MPI_DOUBLE, MPI_MAX, 0, g.comm);
+    MPI_Reduce(timings.seconds, max_timings.seconds, cpu_phase_count, MPI_DOUBLE, MPI_MAX, 0, g.comm);
     MPI_Reduce(elapsed, max_elapsed, 3, MPI_DOUBLE, MPI_MAX, 0, g.comm);
-    MPI_Comm_free(&g.comm);
-    MPI_Finalize();
-    const double end = now();
-
     if (rank == 0) {
-        std::printf("build=mpi_cuda M=%d N=%d procs=%d split=%dx%d delta=%g iters=%lld restarts=%d "
-                    "converged=%d diff=%.3e J=%.10e time=%.6f init=%.6f solve=%.6f output=%.6f finish=%.6f",
-                    g.M, g.N, size, Px, Py, delta, res.iters, res.restarts, int(res.converged),
-                    res.diff, res.J, end - start, max_elapsed[0], max_elapsed[1],
-                    max_elapsed[2], end - output_end);
-        if (iteration_limit)
-            std::printf(" max_iters=%d limit_reached=%d", iteration_limit, int(res.iteration_limit_reached));
-        std::printf(" overlap=%d", int(overlap));
-        print_timings(max_timings);
+        timings = max_timings;
+        std::memcpy(elapsed, max_elapsed, sizeof(elapsed));
+    }
+    MPI_Comm_free(&g.comm);
+#endif
+    Field().swap(w);
+    Field().swap(pb.Q);
+    Field().swap(pb.B);
+    Field().swap(pb.Dinv);
+    finish();
+    const double end = wall_seconds();
+    if (rank == 0) {
+        print_result(g, size, Px, Py, threads, delta, res, elapsed[1]);
+        std::printf(" max_iters=%d limit_reached=%d init=%.6f solve=%.6f output=%.6f finish=%.6f total=%.6f",
+                    iteration_limit, int(res.iteration_limit_reached), elapsed[0], elapsed[1], elapsed[2],
+                    end - output_end, end - start);
+        const char *names[cpu_phase_count] = {
+            "allocation", "coefficients", "dot", "functional", "apply", "residual",
+            "preconditioner", "axpy", "direction", "halo_total", "halo_mpi", "allreduce"
+        };
+        for (int i = 0; i < cpu_phase_count; ++i)
+            std::printf(" %s=%.6f", names[i], timings.seconds[i]);
         std::puts("");
     }
     return rc;

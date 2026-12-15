@@ -1,20 +1,19 @@
-NVCC      ?= nvcc
-ARCH      ?= sm_60
-HOST_COMP ?= mpicc
-NVCCFLAGS ?= -O3 -std=c++11 --fmad=false
+CXX ?= g++
+CXXFLAGS ?= -O3 -std=c++11 -Wall -Wextra
 
-BIN = bin/$(ARCH)/poisson_cuda
-SRC = src/main.cpp src/decomp.cpp src/solver.cu
+BIN = bin/poisson_seq
+SRC = src/main.cpp src/solver.cpp src/geometry.cpp src/decomp.cpp
 HDR = $(wildcard src/*.h)
 
-all: $(BIN)
+all: seq
+
+seq: $(BIN)
 
 $(BIN): $(SRC) $(HDR) Makefile
 	@mkdir -p $(@D)
-	$(NVCC) $(NVCCFLAGS) -arch=$(ARCH) -ccbin=$(HOST_COMP) \
-		-DOMPI_SKIP_MPICXX=1 -DMPICH_SKIP_MPICXX=1 -o $@ $(SRC) -lstdc++ -lm
+	$(CXX) $(CXXFLAGS) -Wno-unknown-pragmas -o $@ $(SRC) -lm
 
 clean:
-	rm -f bin/$(ARCH)/poisson_cuda
+	rm -f bin/poisson_seq
 
-.PHONY: all clean
+.PHONY: all seq clean
