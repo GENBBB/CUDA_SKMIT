@@ -1,14 +1,14 @@
-# Задача Дирихле, вариант 12 — последовательная версия
+# Задача Дирихле, вариант 12 — OpenMP
 
 Метод фиктивных областей. Систему на прямоугольной сетке решаем методом сопряжённых градиентов с предобусловливанием.
 
 ## Сборка и запуск
 
-Для сборки нужен компилятор C++11. Программа работает в одном потоке без MPI и OpenMP.
+Нужен компилятор C++11 с поддержкой OpenMP. В примере один процесс использует четыре потока.
 
 ```sh
 make
-bin/poisson_seq 400 600 1e-6 solution.bin
+OMP_NUM_THREADS=4 bin/poisson_omp 400 600 1e-6 solution.bin
 ```
 
 ## Проверка и построение рисунка
@@ -17,7 +17,7 @@ bin/poisson_seq 400 600 1e-6 solution.bin
 Для прямого решения используйте небольшую сетку.
 
 ```sh
-bin/poisson_seq 40 40 1e-6 small.bin
+OMP_NUM_THREADS=4 bin/poisson_omp 40 40 1e-6 small.bin
 python3 scripts/check.py small.bin
 python3 scripts/plot_solution.py small.bin solution.png
 ```
@@ -34,7 +34,7 @@ python3 scripts/plot_solution.py small.bin solution.png
 ## Аргументы
 
 ```text
-bin/poisson_seq [--max-iters K] M N [delta] [solution.bin]
+bin/poisson_omp [--max-iters K] M N [delta] [solution.bin]
 ```
 
 - `M` и `N` задают число интервалов сетки по каждой координате.

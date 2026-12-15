@@ -1,19 +1,19 @@
 CXX ?= g++
 CXXFLAGS ?= -O3 -std=c++11 -Wall -Wextra
 
-BIN = bin/poisson_seq
+BIN = bin/poisson_omp
 SRC = src/main.cpp src/solver.cpp src/geometry.cpp src/decomp.cpp
 HDR = $(wildcard src/*.h)
 
-all: seq
+all: omp
 
-seq: $(BIN)
+omp: $(BIN)
 
 $(BIN): $(SRC) $(HDR) Makefile
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -Wno-unknown-pragmas -o $@ $(SRC) -lm
+	$(CXX) $(CXXFLAGS) -fopenmp -o $@ $(SRC) -lm
 
 clean:
-	rm -f bin/poisson_seq
+	rm -f bin/poisson_omp
 
-.PHONY: all seq clean
+.PHONY: all omp clean
