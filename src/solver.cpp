@@ -120,7 +120,10 @@ public:
     {
         PhaseTimer timer(timings, halo_total);
         PhaseTimer mpi_timer(timings, halo_mpi);
-        MPI_Waitall(pending, requests, MPI_STATUSES_IGNORE);
+        {
+            PhaseTimer wait_timer(timings, halo_wait);
+            MPI_Waitall(pending, requests, MPI_STATUSES_IGNORE);
+        }
         pending = 0;
     }
 #else
@@ -160,7 +163,10 @@ double apply_A(const Problem &pb, Field &p, Field &Ap, Halo &halo, CpuTimings *t
     const bool has_neighbors = halo.i_begin != 1 || halo.i_end != g.nx + 1 ||
                                halo.j_begin != 1 || halo.j_end != g.ny + 1;
     double s = 0.0;
-    if (has_neighbors) halo.start(g, p, timings);
+    if (has_neighbors) {
+        halo.start(g, p, timings);
+        if (!pb.overlap) halo.wait(timings);
+    }
     if (halo.i_begin < halo.i_end && halo.j_begin < halo.j_end) {
         PhaseTimer timer(timings, apply_operator);
 #pragma omp parallel for reduction(+ : s)
@@ -168,7 +174,7 @@ double apply_A(const Problem &pb, Field &p, Field &Ap, Halo &halo, CpuTimings *t
             s += apply_row(li, halo.j_begin, halo.j_end);
     }
     if (has_neighbors) {
-        halo.wait(timings);
+        if (pb.overlap) halo.wait(timings);
         PhaseTimer timer(timings, apply_operator);
 #pragma omp parallel for reduction(+ : s)
         for (int li = 1; li <= g.nx; ++li) {
